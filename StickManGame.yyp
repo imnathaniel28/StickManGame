@@ -1,0 +1,115 @@
+{
+  "resourceType": "GMProject",
+  "resourceVersion": "1.6",
+  "name": "StickManGame",
+  "resources": [
+    {
+      "id": {
+        "name": "obj_game",
+        "path": "objects/obj_game/obj_game.yy"
+      },
+      "order": 0
+    },
+    {
+      "id": {
+        "name": "obj_player",
+        "path": "objects/obj_player/obj_player.yy"
+      },
+      "order": 1
+    },
+    {
+      "id": {
+        "name": "scr_stickman",
+        "path": "scripts/scr_stickman/scr_stickman.yy"
+      },
+      "order": 2
+    },
+    {
+      "id": {
+        "name": "scr_actors",
+        "path": "scripts/scr_actors/scr_actors.yy"
+      },
+      "order": 3
+    },
+    {
+      "id": {
+        "name": "scr_levels",
+        "path": "scripts/scr_levels/scr_levels.yy"
+      },
+      "order": 4
+    },
+    {
+      "id": {
+        "name": "rm_game",
+        "path": "rooms/rm_game/rm_game.yy"
+      },
+      "order": 5
+    }
+  ],
+  "Options": [],
+  "defaultScriptType": 1,
+  "isEcma": false,
+  "configs": {
+    "name": "Default",
+    "children": []
+  },
+  "RoomOrderNodes": [
+    {
+      "roomId": {
+        "name": "rm_game",
+        "path": "rooms/rm_game/rm_game.yy"
+      }
+    }
+  ],
+  "Folders": [
+    {
+      "resourceType": "GMFolder",
+      "resourceVersion": "1.0",
+      "name": "Objects",
+      "folderPath": "folders/Objects.yy",
+      "order": 0
+    },
+    {
+      "resourceType": "GMFolder",
+      "resourceVersion": "1.0",
+      "name": "Rooms",
+      "folderPath": "folders/Rooms.yy",
+      "order": 1
+    },
+    {
+      "resourceType": "GMFolder",
+      "resourceVersion": "1.0",
+      "name": "Scripts",
+      "folderPath": "folders/Scripts.yy",
+      "order": 2
+    }
+  ],
+  "AudioGroups": [
+    {
+      "resourceType": "GMAudioGroup",
+      "resourceVersion": "1.3",
+      "name": "audiogroup_default",
+      "targets": -1
+    }
+  ],
+  "TextureGroups": [
+    {
+      "resourceType": "GMTextureGroup",
+      "resourceVersion": "1.3",
+      "name": "Default",
+      "isScalable": false,
+      "compressFormat": "bz2",
+      "loadType": "default",
+      "directory": "",
+      "autocrop": true,
+      "border": 2,
+      "mipsToGenerate": 0,
+      "groupParent": null,
+      "targets": -1
+    }
+  ],
+  "IncludedFiles": [],
+  "MetaData": {
+    "IDEVersion": "2023.1.0.76"
+  }
+}
