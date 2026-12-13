@@ -31,3 +31,9 @@ Landing on top of a rolling barrel bounces you off it.
   to `level_load()` and bump `LEVEL_COUNT` to add one.
 - `scripts/scr_stickman`: the procedural stick-figure poses.
 - `scripts/scr_actors`: collision queries and effects.
+
+## Browser version
+
+`web/index.html` is a JavaScript port of the same game logic, levels and tuning
+numbers, for playing in a browser (keyboard or on-screen touch buttons). It is a
+hand port, not a GameMaker HTML5 export, so changes to the GML need mirroring there.

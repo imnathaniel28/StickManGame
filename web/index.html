@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Girder Rush</title>
+<meta name="claude:search" content="Girder Rush is a fast stick-figure platformer played in the browser. You run, jump, slide, climb ladders and wall-jump past spikes, wrecking balls, crushers and rolling barrels to reach a checkered flag against the clock. It has a dark silhouette look on a grey-blue construction skyline, three levels, and keyboard or on-screen touch controls. Also called a stickman runner or parkour platformer.">
+<style>
+  html, body { margin: 0; height: 100%; background: #0e1018; overflow: hidden; touch-action: none;
+               -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+               font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; background: #485070; outline: none; }
+  .pad { position: fixed; bottom: max(14px, env(safe-area-inset-bottom)); display: none; gap: 10px; z-index: 2; }
+  #padL { left: 14px; }
+  #padR { right: 14px; align-items: flex-end; }
+  .touch .pad { display: flex; }
+  .btn { width: 62px; height: 62px; border-radius: 16px; border: 2px solid rgba(255,255,255,.65);
+         background: rgba(14,16,24,.55); color: #fff; font-size: 13px; font-weight: 700; letter-spacing: .03em;
+         display: flex; align-items: center; justify-content: center; }
+  .btn.big { width: 78px; height: 78px; border-radius: 39px; font-size: 14px; }
+  .btn.on { background: rgba(255,255,255,.35); }
+  .btn svg { width: 26px; height: 26px; fill: none; stroke: #fff; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  #pauseBtn { position: fixed; top: max(10px, env(safe-area-inset-top)); right: 10px; width: 44px; height: 44px; display: none; z-index: 2; }
+  .touch #pauseBtn { display: flex; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="1280" height="720" tabindex="0"></canvas></div>
+<div class="pad" id="padL">
+  <div class="btn" data-k="left"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></div>
+  <div class="btn" data-k="right"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></div>
+</div>
+<div class="pad" id="padR">
+  <div class="btn" data-k="slide">SLIDE</div>
+  <div class="btn" data-k="climb">CLIMB</div>
+  <div class="btn big" data-k="jump">JUMP</div>
+</div>
+<div class="btn" id="pauseBtn" data-k="pause"><svg viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg></div>
+<script>
+"use strict";
+// Browser port of the GML project (objects/obj_player, objects/obj_game, scripts/*).
+// The logic and tuning numbers mirror the GML one-to-one so results here carry back.
+
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const W = 1280, H = 720;
+const PLAYER_HW = 10, PLAYER_H = 58, SLIDE_H = 28, BARREL_R = 22, LEVEL_COUNT = 3;
+const INK = "rgb(14,16,24)", RED = "rgb(235,60,75)", YELLOW = "rgb(245,185,40)", GOLD = "rgb(255,196,70)";
+
+// ---------- GML-style helpers ----------
+const rad = a => a * Math.PI / 180;
+const ldx = (l, a) => l * Math.cos(rad(a));
+const ldy = (l, a) => -l * Math.sin(rad(a));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const sign = Math.sign;
+const rr = (a, b) => a + Math.random() * (b - a);
+const ir = (a, b) => Math.floor(rr(a, b + 1));
+const approach = (v, t, a) => v < t ? Math.min(v + a, t) : Math.max(v - a, t);
+
+function col(c) { ctx.fillStyle = c; ctx.strokeStyle = c; }
+function alpha(a) { ctx.globalAlpha = clamp(a, 0, 1); }
+function line(x1, y1, x2, y2, w) { ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
+function circ(x, y, r, outline) { ctx.beginPath(); ctx.arc(x, y, Math.max(r, 0.1), 0, 6.2832); if (outline) { ctx.lineWidth = 1.5; ctx.stroke(); } else ctx.fill(); }
+function rect(x1, y1, x2, y2) { ctx.fillRect(x1, y1, x2 - x1, y2 - y1); }
+function tri(x1, y1, x2, y2, x3, y3) { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(x3, y3); ctx.closePath(); ctx.fill(); }
+function rrect(x1, y1, x2, y2, r, outline) { ctx.beginPath(); ctx.roundRect(x1, y1, x2 - x1, y2 - y1, r); if (outline) { ctx.lineWidth = 3; ctx.stroke(); } else ctx.fill(); }
+function text(x, y, s, px, align, bold) { ctx.font = (bold === false ? "500 " : "700 ") + px + "px system-ui, -apple-system, 'Segoe UI', sans-serif"; ctx.textAlign = align || "left"; ctx.textBaseline = "top"; ctx.fillText(s, x, y); }
+
+// ---------- Input ----------
+const held = {}, pressed = {};
+const KEYMAP = { ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right", ArrowUp: "up", KeyW: "up",
+  ArrowDown: "down", KeyS: "down", Space: "space", KeyE: "e", ShiftLeft: "shift", ShiftRight: "shift",
+  Enter: "enter", Escape: "esc", KeyP: "p", KeyR: "r", KeyQ: "q", Digit1: "1", Digit2: "2", Digit3: "3" };
+addEventListener("keydown", e => { const k = KEYMAP[e.code]; if (!k) return; e.preventDefault(); if (!held[k]) pressed[k] = true; held[k] = true; });
+addEventListener("keyup", e => { const k = KEYMAP[e.code]; if (k) held[k] = false; });
+addEventListener("blur", () => { for (const k in held) held[k] = false; });
+
+// Touch buttons map onto the same virtual keys.
+const TOUCHMAP = { left: ["left"], right: ["right"], jump: ["space"], slide: ["down"], climb: ["e", "up_climb"], pause: ["p"] };
+function setTouch(name, on, el) {
+  for (const k of TOUCHMAP[name]) { if (on && !held[k]) pressed[k] = true; held[k] = on; }
+  el.classList.toggle("on", on);
+}
+document.querySelectorAll(".btn").forEach(el => {
+  const name = el.dataset.k;
+  el.addEventListener("pointerdown", e => { e.preventDefault(); el.setPointerCapture(e.pointerId); setTouch(name, true, el); });
+  const up = e => { e.preventDefault(); setTouch(name, false, el); };
+  el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+  el.addEventListener("contextmenu", e => e.preventDefault());
+});
+if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window) document.body.classList.add("touch");
+cv.addEventListener("pointerdown", e => { cv.focus(); if (e.pointerType !== "mouse" || G.state !== "play") pressed.enter = true; });
+
+// ---------- Level data (mirrors scripts/scr_levels) ----------
+let L = null;
+function levelLoad(n) {
+  const lv = { solids: [], ladders: [], spikes: [], balls: [], crushers: [], spawners: [], barrels: [], checkpoints: [], hints: [] };
+  const solid = (x1, y1, x2, y2, kind = 0) => lv.solids.push({ x1, y1, x2, y2, kind, post_to: 0 });
+  const crate = (x1, y1, x2, y2, post_to = 0) => lv.solids.push({ x1, y1, x2, y2, kind: 1, post_to });
+  const ladder = (x, y1, y2, side) => lv.ladders.push({ x, y1, y2, side });
+  const spikes = (x1, x2, y) => lv.spikes.push({ x1, x2, y });
+  const ball = (px, py, len, amp, spd, phase) => lv.balls.push({ px, py, len, amp, spd, phase, bx: px, by: py + len, r: 44 });
+  const crusher = (x1, x2, y_up, y_down, period, phase) => lv.crushers.push({ x1, x2, y_up, y_down, period, phase, cy: y_up, warn: false, was_down: false });
+  const spawner = (x, y, dir, interval) => lv.spawners.push({ x, y, dir, interval, timer: 30 });
+  const checkpoint = (x, y) => lv.checkpoints.push({ x, y, active: false });
+  const hint = (x, y, t) => lv.hints.push({ x, y, text: t });
+  const touch = document.body.classList.contains("touch");
+
+  if (n === 1) {
+    lv.name = "The Scrapyard"; lv.w = 3700; lv.spawn = { x: 120, y: 560 }; lv.goal = { x: 3550, y: 380 };
+    solid(0, 560, 700, 900);
+    hint(300, 400, touch ? "Arrows to run      JUMP to jump" : "A / D  to run      SPACE  to jump");
+    solid(700, 640, 860, 900); spikes(700, 860, 640);
+    solid(860, 560, 1500, 900); crate(1080, 480, 1160, 560);
+    solid(1300, 380, 1420, 524, 2);
+    hint(1360, 340, touch ? "SLIDE under the beam" : "S / SHIFT  to slide");
+    solid(1500, 470, 2000, 900); solid(2000, 300, 2500, 900); ladder(1975, 300, 470, 1);
+    hint(1840, 250, touch ? "Hold CLIMB on the ladder" : "E / W  to climb");
+    solid(2500, 640, 2650, 900); spikes(2500, 2650, 640);
+    solid(2650, 560, 3000, 900); checkpoint(2720, 560);
+    solid(2800, 60, 2860, 470); solid(3000, 200, 3100, 900);
+    hint(2930, 520, "Jump wall to wall");
+    solid(3100, 380, 3700, 900);
+  } else if (n === 2) {
+    lv.name = "The Docks"; lv.w = 4000; lv.spawn = { x: 100, y: 560 }; lv.goal = { x: 3850, y: 380 };
+    solid(0, 560, 1100, 900); ball(700, 60, 420, 45, 0.035, 0);
+    hint(230, 400, "Slide under the swing");
+    solid(1100, 640, 1460, 900); spikes(1100, 1460, 640); crate(1240, 470, 1330, 540, 640);
+    solid(1460, 560, 2300, 900); spawner(2200, 538, -1, 150);
+    hint(1700, 400, "Barrels: land on top to bounce");
+    solid(2300, 380, 3000, 900); ladder(2275, 380, 560, 1); checkpoint(2440, 380);
+    crusher(2600, 2720, 200, 380, 150, 0); crusher(2820, 2940, 200, 380, 150, 75);
+    solid(3200, 380, 3300, 900); ball(3250, -40, 300, 50, 0.04, 1.5);
+    solid(3480, 380, 4000, 900);
+  } else {
+    lv.name = "The Construction Site"; lv.w = 4400; lv.spawn = { x: 100, y: 520 }; lv.goal = { x: 4300, y: 250 };
+    solid(0, 520, 420, 900); ball(520, -60, 400, 50, 0.036, 0);
+    solid(420, 640, 860, 900); spikes(420, 860, 640); crate(560, 450, 700, 540, 640);
+    solid(860, 560, 980, 900); solid(980, 360, 1120, 900, 2); ladder(955, 360, 560, 1);
+    crusher(1030, 1110, 150, 360, 160, 0);
+    solid(1120, 460, 1480, 900); spawner(1420, 438, -1, 140);
+    solid(1480, 400, 1600, 900); checkpoint(1540, 400);
+    solid(1780, 400, 1840, 900); ball(1810, -100, 380, 50, 0.04, 0);
+    solid(2020, 400, 2560, 900);
+    solid(2200, 220, 2340, 364, 2); solid(2360, -40, 2420, 310); solid(2560, 120, 2660, 900);
+    solid(2660, 300, 3300, 900); checkpoint(2700, 300);
+    crusher(2780, 2880, 120, 300, 150, 0); crusher(2980, 3080, 120, 300, 150, 50); crusher(3160, 3260, 120, 300, 150, 100);
+    solid(3300, 420, 3900, 900); spawner(3800, 398, -1, 120);
+    solid(3900, 250, 4400, 900); ladder(3875, 250, 420, 1);
+    ball(4050, -150, 350, 30, 0.04, 0);
+  }
+  L = lv;
+}
+
+function solidAt(l, t, r, b) {
+  for (const s of L.solids) if (r > s.x1 && l < s.x2 && b > s.y1 && t < s.y2) return s;
+  return null;
+}
+function ladderAt(x, y, h) {
+  for (const lad of L.ladders) if (Math.abs(x - lad.x) < 24 && y > lad.y1 && y - h < lad.y2) return lad;
+  return null;
+}
+function boxHitsCircle(l, t, r, b, cx, cy, cr) { return Math.hypot(clamp(cx, l, r) - cx, clamp(cy, t, b) - cy) < cr; }
+
+// ---------- Game + player state ----------
+const G = { state: "title", age: 0, shake: 0, cam_x: 0, particles: [], level: 1, level_time: 0, deaths: 0,
+  total_time: 0, total_deaths: 0, clear_t: 0, new_best: false, respawn_x: 0, respawn_y: 0, best: [0, 0, 0, 0],
+  far: [], near: [], cranes: [], sx: 0, sy: 0 };
+let P = null;
+
+try { const b = JSON.parse(localStorage.getItem("girder_rush_best") || "null"); if (Array.isArray(b)) for (let i = 1; i <= LEVEL_COUNT; i++) G.best[i] = +b[i] || 0; } catch (e) {}
+function saveBest() { try { localStorage.setItem("girder_rush_best", JSON.stringify(G.best)); } catch (e) {} }
+
+for (let bx = -40; bx < 3200;) { const bw = ir(70, 150); G.far.push({ bx, bw, bh: ir(140, 420) }); bx += bw + ir(10, 60); }
+for (let bx = -40; bx < 3600;) { const bw = ir(90, 190); G.near.push({ bx, bw, bh: ir(80, 300) }); bx += bw + ir(30, 140); }
+for (let i = 0; i < 6; i++) G.cranes.push({ bx: 250 + i * 520 + ir(-80, 80), bh: ir(430, 560), jib: (Math.random() < .5 ? -1 : 1) * ir(180, 280) });
+
+function newPlayer(x, y) {
+  return { x, y, state: "normal", dead: false, dead_t: 0, safe_t: 30, age: 0, hsp: 0, vsp: 0, facing: 1, box_h: PLAYER_H, on_ground: false,
+    run_speed: 6.6, ground_accel: 0.9, ground_turn: 1.7, ground_stop: 0.7, air_accel: 0.5, air_stop: 0.22,
+    jump_speed: 12.4, grav_rise: 0.5, grav_cut: 1.4, grav_apex: 0.3, grav_fall: 0.8, max_fall: 16,
+    wall_slide_speed: 2.6, wall_jump_x: 7.2, wall_jump_y: 11.6,
+    coyote: 0, jump_buf: 0, wall_coyote: 0, wall_last: 0, wall_dir: 0, wall_sliding: false, lock_t: 0,
+    slide_t: 0, slide_cd: 0, ladder: null, grab_cd: 0, mantle_t: 0, mx0: 0, my0: 0, mx1: 0, my1: 0, anim_t: 0, trail: [] };
+}
+function fxBurst(x, y, c, count, speed) {
+  for (let i = 0; i < count; i++) { const d = rr(0, 360), s = rr(speed * 0.25, speed);
+    G.particles.push({ px: x, py: y, ph: ldx(s, d), pv: ldy(s, d) - 1, life: ir(14, 30), col: c }); }
+}
+function fxDust(x, y, dir, count) {
+  for (let i = 0; i < count; i++) G.particles.push({ px: x + rr(-6, 6), py: y - rr(0, 4), ph: dir * rr(0.5, 2.5) + rr(-1, 1), pv: -rr(0.3, 1.6), life: ir(10, 20), col: "#fff" });
+}
+function playerKill() {
+  if (!P || P.dead || P.safe_t > 0) return;
+  P.dead = true; P.dead_t = 0;
+  fxBurst(P.x, P.y - 30, "#fff", 14, 7); fxBurst(P.x, P.y - 30, "rgb(20,20,28)", 18, 8);
+  G.shake = 10; G.deaths++;
+}
+function timeStr(frames) {
+  const cs = Math.floor(frames * 100 / 60), p = n => String(n).padStart(2, "0");
+  return p(Math.floor(cs / 6000)) + ":" + p(Math.floor(cs / 100) % 60) + "." + p(cs % 100);
+}
+function startLevel(n) {
+  G.level = n; levelLoad(n); P = newPlayer(L.spawn.x, L.spawn.y);
+  G.respawn_x = L.spawn.x; G.respawn_y = L.spawn.y; G.level_time = 0; G.deaths = 0; G.particles = []; G.shake = 0;
+  G.cam_x = clamp(L.spawn.x - 500, 0, L.w - W); G.state = "play";
+}
+function startRun(n) { G.total_time = 0; G.total_deaths = 0; startLevel(n); }
+function finishLevel() {
+  G.state = "clear"; G.clear_t = 0; G.total_time += G.level_time; G.total_deaths += G.deaths;
+  G.new_best = (G.best[G.level] === 0 || G.level_time < G.best[G.level]);
+  if (G.new_best) { G.best[G.level] = G.level_time; saveBest(); }
+  fxBurst(L.goal.x, L.goal.y - 50, GOLD, 40, 9);
+}
+
+// ---------- Player step (mirrors objects/obj_player/Step_0.gml) ----------
+function playerStep() {
+  const p = P;
+  if (G.state !== "play") return;
+  if (p.dead) {
+    p.dead_t++;
+    if (p.dead_t > 40) { Object.assign(p, { x: G.respawn_x, y: G.respawn_y, hsp: 0, vsp: 0, state: "normal", box_h: PLAYER_H, dead: false, safe_t: 45,
+      coyote: 0, jump_buf: 0, wall_coyote: 0, lock_t: 0, slide_cd: 0, grab_cd: 0, wall_sliding: false, trail: [] }); }
+    return;
+  }
+  p.age++;
+  if (p.safe_t > 0) p.safe_t--;
+  if (p.slide_cd > 0) p.slide_cd--;
+  if (p.grab_cd > 0) p.grab_cd--;
+  if (p.jump_buf > 0) p.jump_buf--;
+
+  const up = !!held.up, down = !!held.down;
+  const move = (held.right ? 1 : 0) - (held.left ? 1 : 0);
+  const up_p = !!pressed.up, space_p = !!pressed.space;
+  const jump_held = !!held.space || up;
+  const interact = !!held.e;
+  const climb_up = up || !!held.up_climb;          // touch CLIMB button also climbs upward
+  const slide_p = !!pressed.down || !!pressed.shift;
+
+  if (p.state === "mantle") {
+    p.mantle_t++;
+    let k = clamp(p.mantle_t / 9, 0, 1); k = k * k * (3 - 2 * k);
+    p.x = lerp(p.mx0, p.mx1, k); p.y = lerp(p.my0, p.my1, 1 - (1 - k) * (1 - k));
+    if (p.mantle_t >= 9) { p.state = "normal"; p.hsp = 0; p.vsp = 0; p.on_ground = true; p.coyote = 6; }
+  } else if (p.state === "climb") {
+    const lad = p.ladder, cv_ = ((down ? 1 : 0) - (climb_up ? 1 : 0)) * 3.8;
+    p.x = lerp(p.x, lad.x, 0.3); p.y += cv_; p.anim_t += Math.abs(cv_) * 0.07; p.facing = lad.side; p.wall_sliding = false;
+    if (space_p) { p.state = "normal"; p.vsp = -10.5; p.hsp = move * p.run_speed; if (move !== 0) p.facing = move; p.grab_cd = 16; p.jump_buf = 0; }
+    else if (p.y <= lad.y1 + 2) { p.state = "mantle"; p.mantle_t = 0; p.mx0 = p.x; p.my0 = p.y; p.mx1 = lad.x + lad.side * 38; p.my1 = lad.y1; }
+    else if (p.y >= lad.y2) { p.y = lad.y2; if (down || move !== 0) { p.state = "normal"; p.grab_cd = 10; } }
+  } else {
+    const was_ground = p.on_ground;
+    let started_climb = false;
+    const lad = ladderAt(p.x, p.y, p.box_h);
+    if (lad) {
+      if (p.state === "normal" && p.grab_cd <= 0 && (up || interact) && p.y > lad.y1 + 10) { p.state = "climb"; p.ladder = lad; p.hsp = 0; p.vsp = 0; started_climb = true; }
+    } else if (up_p) p.jump_buf = 8;
+    if (space_p) p.jump_buf = 8;
+
+    if (!started_climb) {
+      const can_stand = (p.state !== "slide") || !solidAt(p.x - PLAYER_HW, p.y - PLAYER_H, p.x + PLAYER_HW, p.y - SLIDE_H);
+
+      if (p.state === "normal" && slide_p && p.on_ground && p.slide_cd <= 0) {
+        p.state = "slide"; p.slide_t = 28; p.box_h = SLIDE_H; if (move !== 0) p.facing = move;
+        p.hsp = p.facing * Math.max(Math.abs(p.hsp) + 2.5, 9); fxDust(p.x, p.y, -p.facing, 6);
+      }
+
+      if (p.state === "slide") {
+        p.slide_t--;
+        if (can_stand) {
+          p.hsp = approach(p.hsp, 0, 0.13);
+          if (p.slide_t <= 0 || Math.abs(p.hsp) < 2.2 || !p.on_ground) { p.state = "normal"; p.box_h = PLAYER_H; p.slide_cd = 10; }
+        } else {
+          if (move !== 0) p.facing = move;
+          if (Math.abs(p.hsp) < 3.4 || sign(p.hsp) !== p.facing) p.hsp = approach(p.hsp, p.facing * 3.4, 0.6);
+          else p.hsp = approach(p.hsp, 0, 0.13);
+        }
+        if (p.on_ground && p.age % 4 === 0) fxDust(p.x - p.facing * 10, p.y, -p.facing, 1);
+      } else {
+        let acc = p.on_ground ? p.ground_accel : p.air_accel;
+        if (p.lock_t > 0) { p.lock_t--; acc = 0.1; } else if (move !== 0) p.facing = move;
+        if (move !== 0) { if (p.hsp !== 0 && sign(p.hsp) !== move) acc *= p.ground_turn; p.hsp = approach(p.hsp, move * p.run_speed, acc); }
+        else p.hsp = approach(p.hsp, 0, p.on_ground ? p.ground_stop : p.air_stop);
+      }
+
+      p.wall_dir = 0; p.wall_sliding = false;
+      if (p.state === "normal" && !p.on_ground) {
+        if (solidAt(p.x + PLAYER_HW, p.y - p.box_h + 8, p.x + PLAYER_HW + 2, p.y - 8)) p.wall_dir = 1;
+        else if (solidAt(p.x - PLAYER_HW - 2, p.y - p.box_h + 8, p.x - PLAYER_HW, p.y - 8)) p.wall_dir = -1;
+      }
+      if (p.wall_dir !== 0) { p.wall_coyote = 7; p.wall_last = p.wall_dir; } else if (p.wall_coyote > 0) p.wall_coyote--;
+
+      let g = p.grav_fall;
+      if (p.vsp < 0) g = jump_held ? p.grav_rise : p.grav_cut;
+      if (jump_held && Math.abs(p.vsp) < 1.5) g = p.grav_apex;
+      p.vsp = Math.min(p.vsp + g, p.max_fall);
+
+      if (p.wall_dir !== 0 && move === p.wall_dir && p.vsp > 0) {
+        p.wall_sliding = true; p.vsp = Math.min(p.vsp, p.wall_slide_speed); p.facing = p.wall_dir;
+        if (p.age % 5 === 0) fxDust(p.x + p.wall_dir * PLAYER_HW, p.y - 20, 0, 1);
+      }
+
+      if (p.jump_buf > 0 && can_stand) {
+        if (p.coyote > 0) {
+          if (p.state === "slide") { p.state = "normal"; p.box_h = PLAYER_H; p.slide_cd = 10; }
+          p.vsp = -p.jump_speed; p.coyote = 0; p.jump_buf = 0; fxDust(p.x, p.y, 0, 5);
+        } else if (p.wall_coyote > 0 && p.state === "normal") {
+          p.vsp = -p.wall_jump_y; p.hsp = -p.wall_last * p.wall_jump_x; p.facing = -p.wall_last; p.lock_t = 9;
+          p.wall_coyote = 0; p.jump_buf = 0; p.wall_sliding = false; fxDust(p.x + p.wall_last * PLAYER_HW, p.y - 24, -p.wall_last, 5);
+        }
+      }
+
+      const dirx = sign(p.hsp);
+      p.x += p.hsp;
+      let s = solidAt(p.x - PLAYER_HW, p.y - p.box_h, p.x + PLAYER_HW, p.y), guard = 0;
+      while (s && dirx !== 0 && guard < 4) {
+        p.x = dirx > 0 ? s.x1 - PLAYER_HW : s.x2 + PLAYER_HW; p.hsp = 0;
+        s = solidAt(p.x - PLAYER_HW, p.y - p.box_h, p.x + PLAYER_HW, p.y); guard++;
+      }
+      const fall_speed = p.vsp;
+      p.on_ground = false; p.y += p.vsp;
+      s = solidAt(p.x - PLAYER_HW, p.y - p.box_h, p.x + PLAYER_HW, p.y);
+      if (s) { if (p.vsp >= 0) { p.y = s.y1; p.on_ground = true; } else p.y = s.y2 + p.box_h; p.vsp = 0; }
+      p.x = clamp(p.x, PLAYER_HW, L.w - PLAYER_HW);
+
+      if (p.on_ground) {
+        p.coyote = 7; p.wall_coyote = 0;
+        if (!was_ground && fall_speed > 4) fxDust(p.x, p.y, 0, 3 + Math.floor(fall_speed * 0.4));
+        p.anim_t += Math.abs(p.hsp) * 0.062;
+      } else if (p.coyote > 0) p.coyote--;
+
+      if (p.y > 860) { p.safe_t = 0; playerKill(); }
+    }
+  }
+  p.trail.push({ tx: p.x, ty: p.y - p.box_h * 0.55 });
+  if (p.trail.length > 10) p.trail.shift();
+}
+
+// ---------- Game step (mirrors objects/obj_game/Step_0.gml) ----------
+function gameStep() {
+  G.age++;
+  const enter = !!pressed.enter, esc = !!pressed.esc;
+  if (G.state !== "pause") {
+    for (let i = G.particles.length - 1; i >= 0; i--) { const pt = G.particles[i]; pt.pv += 0.25; pt.px += pt.ph; pt.py += pt.pv; if (--pt.life <= 0) G.particles.splice(i, 1); }
+  }
+  switch (G.state) {
+    case "title":
+      if (enter) startRun(1);
+      else for (let i = 1; i <= LEVEL_COUNT; i++) if (pressed[String(i)]) { startRun(i); break; }
+      if (G.state === "title") G.cam_x = (L.w - W) * (0.5 + 0.5 * Math.sin(G.age * 0.002 - Math.PI / 2));
+      break;
+    case "pause":
+      if (esc || enter || pressed.p) G.state = "play";
+      else if (pressed.q) { P = null; G.state = "title"; }
+      break;
+    case "clear":
+      G.clear_t++;
+      if (G.clear_t > 30) {
+        if (pressed.r) { G.total_time -= G.level_time; G.total_deaths -= G.deaths; startLevel(G.level); }
+        else if (enter) { if (G.level < LEVEL_COUNT) startLevel(G.level + 1); else G.state = "win"; }
+      }
+      break;
+    case "win":
+      if (enter || esc) { P = null; G.state = "title"; }
+      break;
+    case "play": {
+      if (esc || pressed.p) { G.state = "pause"; break; }
+      if (pressed.r) { startLevel(G.level); break; }
+      if (!P) break;
+      G.level_time++;
+      const pl = P, alive = !pl.dead;
+      const l = pl.x - PLAYER_HW + 2, r = pl.x + PLAYER_HW - 2, t = pl.y - pl.box_h + 4, b = pl.y - 2;
+      let kill = false;
+
+      for (const sp of L.spikes) if (r > sp.x1 + 4 && l < sp.x2 - 4 && b > sp.y - 16 && t < sp.y) kill = true;
+
+      for (const ball of L.balls) {
+        const ang = 270 + ball.amp * Math.sin(G.level_time * ball.spd + ball.phase);
+        ball.bx = ball.px + ldx(ball.len, ang); ball.by = ball.py + ldy(ball.len, ang);
+        if (boxHitsCircle(l, t, r, b, ball.bx, ball.by, ball.r - 4)) kill = true;
+      }
+
+      for (const cr of L.crushers) {
+        const fr = ((G.level_time + cr.phase) % cr.period) / cr.period;
+        let k;
+        if (fr < 0.5) k = 0; else if (fr < 0.57) k = Math.pow((fr - 0.5) / 0.07, 2); else if (fr < 0.72) k = 1; else k = 1 - (fr - 0.72) / 0.28;
+        cr.cy = lerp(cr.y_up, cr.y_down, k); cr.warn = (fr > 0.34 && fr < 0.5);
+        const down_now = k >= 1;
+        if (down_now && !cr.was_down) { fxDust(cr.x1 + 10, cr.y_down, -1, 5); fxDust(cr.x2 - 10, cr.y_down, 1, 5); if (Math.abs((cr.x1 + cr.x2) * 0.5 - pl.x) < 700) G.shake = Math.max(G.shake, 5); }
+        cr.was_down = down_now;
+        if (r > cr.x1 + 3 && l < cr.x2 - 3 && b > cr.cy - 70 && t < cr.cy) kill = true;
+      }
+
+      for (const spw of L.spawners) {
+        if (--spw.timer <= 0) { spw.timer = spw.interval; if (Math.abs(spw.x - pl.x) < 1300) L.barrels.push({ x: spw.x, y: spw.y, vsp: 0, dir: spw.dir, rot: 0 }); }
+      }
+
+      for (let i = L.barrels.length - 1; i >= 0; i--) {
+        const ba = L.barrels[i]; let gone = false;
+        ba.x += ba.dir * 3.8; ba.rot -= ba.dir * 9; ba.vsp = Math.min(ba.vsp + 0.6, 14); ba.y += ba.vsp;
+        const floor = solidAt(ba.x - 10, ba.y - BARREL_R, ba.x + 10, ba.y + BARREL_R);
+        if (floor && ba.vsp >= 0 && floor.y1 > ba.y - 6) { ba.y = floor.y1 - BARREL_R; ba.vsp = 0; }
+        if (solidAt(ba.x - BARREL_R, ba.y - BARREL_R + 4, ba.x + BARREL_R, ba.y + BARREL_R - 8)) gone = true;
+        if (ba.y > 900) { L.barrels.splice(i, 1); continue; }
+        if (!gone && alive && boxHitsCircle(l, t, r, b, ba.x, ba.y, BARREL_R)) {
+          if (pl.vsp > 0 && pl.y < ba.y - 2 && pl.state !== "climb") {
+            pl.vsp = -11.5; pl.coyote = 0; pl.on_ground = false;
+            if (pl.state === "slide") { pl.state = "normal"; pl.box_h = PLAYER_H; }
+            G.shake = Math.max(G.shake, 3); gone = true;
+          } else kill = true;
+        }
+        if (gone) { fxBurst(ba.x, ba.y, "rgb(170,50,60)", 12, 6); L.barrels.splice(i, 1); }
+      }
+
+      if (kill && alive) playerKill();
+
+      if (!pl.dead) {
+        for (const cp of L.checkpoints) {
+          if (!cp.active && Math.abs(pl.x - cp.x) < 34 && Math.abs(pl.y - cp.y) < 90) { cp.active = true; G.respawn_x = cp.x; G.respawn_y = cp.y; fxBurst(cp.x, cp.y - 70, "rgb(120,230,160)", 14, 5); }
+        }
+        if (Math.abs(pl.x - L.goal.x) < 34 && Math.abs(pl.y - L.goal.y) < 80) finishLevel();
+      }
+
+      let target = pl.x - 640 + pl.facing * 110 + pl.hsp * 12;
+      target = clamp(target, 0, L.w - W);
+      G.cam_x = lerp(G.cam_x, target, pl.dead ? 0.03 : 0.085);
+      break;
+    }
+  }
+  G.sx = 0; G.sy = 0;
+  if (G.shake > 0.3) { G.sx = rr(-G.shake, G.shake); G.sy = rr(-G.shake, G.shake); if (G.state !== "pause") G.shake *= 0.86; } else G.shake = 0;
+}
+
+// ---------- Stick figure (mirrors scripts/scr_stickman) ----------
+function stickLimb(x, y, a1, l1, a2, l2, f, w) {
+  if (f < 0) { a1 = 180 - a1; a2 = 180 - a2; }
+  const mx = x + ldx(l1, a1), my = y + ldy(l1, a1), ex = mx + ldx(l2, a2), ey = my + ldy(l2, a2);
+  line(x, y, mx, my, w); line(mx, my, ex, ey, w); circ(mx, my, w * 0.5); circ(ex, ey, w * 0.5);
+}
+function drawStickman(x, y, f, s, c, pose, t, grow) {
+  const w = Math.max(2, 5 * s) + grow, leg = 15 * s, arm = 12 * s, torso = 22 * s, head = 9 * s + grow * 0.5;
+  col(c);
+  if (pose === "slide") {
+    const hx = x - 4 * s * f, hy = y - 8 * s, nx = x - 22 * s * f, ny = y - 19 * s;
+    line(hx, hy, x + 20 * s * f, y - 3 * s, w); circ(x + 20 * s * f, y - 3 * s, w * 0.5);
+    line(hx, hy, x + 6 * s * f, y - 17 * s, w); line(x + 6 * s * f, y - 17 * s, x + 13 * s * f, y - 5 * s, w);
+    line(hx, hy, nx, ny, w); line(nx, ny, x - 12 * s * f, y - 5 * s, w); line(nx, ny, x - 34 * s * f, y - 12 * s, w);
+    circ(x - 28 * s * f, y - 26 * s, head);
+    return;
+  }
+  let lean = 0, drop = 0, t1 = 262, s1 = 268, t2 = 278, s2 = 272, u1 = 252, f1 = 280, u2 = 288, f2 = 305, sw, cw;
+  switch (pose) {
+    case "idle": drop = 1 + Math.sin(t * 0.08) * 1.2; u1 += Math.sin(t * 0.08) * 3; u2 -= Math.sin(t * 0.08) * 3; break;
+    case "run": sw = Math.sin(t); cw = Math.cos(t); lean = 16; drop = 2 + Math.abs(cw) * 2;
+      t1 = 270 + sw * 50; s1 = t1 - (36 + 30 * cw); t2 = 270 - sw * 50; s2 = t2 - (36 - 30 * cw);
+      u1 = 270 - sw * 58; f1 = u1 + 75; u2 = 270 + sw * 58; f2 = u2 + 75; break;
+    case "jump": lean = 14; t1 = 240; s1 = 205; t2 = 318; s2 = 262; u1 = 200; f1 = 165; u2 = 30; f2 = 55; break;
+    case "fall": lean = 4; t1 = 252; s1 = 232; t2 = 296; s2 = 262; u1 = 150; f1 = 110; u2 = 35; f2 = 75; break;
+    case "climb": sw = Math.sin(t); t1 = 300 - sw * 26; s1 = t1 - 72; t2 = 300 + sw * 26; s2 = t2 - 72; u1 = 52 + sw * 22; f1 = 84; u2 = 52 - sw * 22; f2 = 84; break;
+    case "wall": lean = -6; t1 = 284; s1 = 244; t2 = 316; s2 = 250; u1 = 318; f1 = 350; u2 = 58; f2 = 88; break;
+  }
+  const hx = x, hy = y - leg * 2 + (1 + drop) * s;
+  let ta = 90 - lean; if (f < 0) ta = 180 - ta;
+  const nx = hx + ldx(torso, ta), ny = hy + ldy(torso, ta);
+  stickLimb(hx, hy, t1, leg, s1, leg, f, w); stickLimb(nx, ny, u1, arm, f1, arm, f, w);
+  line(hx, hy, nx, ny, w);
+  stickLimb(hx, hy, t2, leg, s2, leg, f, w); stickLimb(nx, ny, u2, arm, f2, arm, f, w);
+  circ(nx + ldx(head + 1, ta), ny + ldy(head + 1, ta), head);
+}
+
+// ---------- Drawing ----------
+function drawWorld() {
+  const cam = G.cam_x, vl = cam - 60, vr = cam + 1340, age = G.age;
+  const sky = ctx.createLinearGradient(0, -60, 0, 780); sky.addColorStop(0, "rgb(72,80,112)"); sky.addColorStop(1, "rgb(150,156,188)");
+  ctx.fillStyle = sky; ctx.fillRect(vl, -60, vr - vl, 840);
+
+  let off = cam * 0.8;
+  col("rgb(108,115,150)");
+  for (const bd of G.far) rect(bd.bx + off, 720 - bd.bh, bd.bx + bd.bw + off, 780);
+  col("rgb(92,99,134)");
+  for (const cn of G.cranes) {
+    const cx = cn.bx + off, ty = 720 - cn.bh;
+    line(cx - 9, 780, cx - 9, ty, 4); line(cx + 9, 780, cx + 9, ty, 4);
+    for (let yy = ty; yy < 720; yy += 36) { line(cx - 9, yy, cx + 9, yy + 36, 2); line(cx + 9, yy, cx - 9, yy + 36, 2); }
+    line(cx - cn.jib * 0.3, ty, cx + cn.jib, ty, 6); line(cx, ty - 40, cx + cn.jib, ty, 2); line(cx, ty - 40, cx, ty, 4);
+    line(cx + cn.jib * 0.8, ty, cx + cn.jib * 0.8, ty + 90, 2);
+  }
+  off = cam * 0.55;
+  col("rgb(70,76,108)");
+  for (const bd of G.near) rect(bd.bx + off, 720 - bd.bh, bd.bx + bd.bw + off, 780);
+
+  col("#fff"); alpha(0.85);
+  for (const hn of L.hints) if (hn.x > vl - 300 && hn.x < vr + 300) text(hn.x, hn.y, hn.text, 22, "center");
+  alpha(1);
+
+  for (const ball of L.balls) {
+    if (ball.px < vl - 500 || ball.px > vr + 500) continue;
+    col(INK); line(ball.px, ball.py, ball.bx, ball.by, 6);
+    const links = Math.floor(ball.len / 26);
+    for (let j = 1; j < links; j++) circ(lerp(ball.px, ball.bx, j / links), lerp(ball.py, ball.by, j / links), 6);
+    circ(ball.bx, ball.by, ball.r);
+    col("#fff"); alpha(0.55); circ(ball.bx, ball.by, ball.r, true); alpha(1);
+  }
+
+  for (const lad of L.ladders) {
+    if (lad.x < vl || lad.x > vr) continue;
+    col("rgb(225,228,240)");
+    line(lad.x - 11, lad.y1 - 6, lad.x - 11, lad.y2, 3); line(lad.x + 11, lad.y1 - 6, lad.x + 11, lad.y2, 3);
+    for (let yy = lad.y1 + 8; yy < lad.y2; yy += 18) line(lad.x - 11, yy, lad.x + 11, yy, 3);
+  }
+
+  for (const cr of L.crushers) {
+    if (cr.x2 < vl || cr.x1 > vr) continue;
+    const jx = cr.warn ? rr(-2, 2) : 0, block_b = cr.cy - 18, block_t = block_b - 52;
+    col(RED); alpha(cr.warn ? 0.7 : 0.22);
+    line(cr.x1, cr.cy, cr.x1, cr.y_down, 2); line(cr.x2, cr.cy, cr.x2, cr.y_down, 2); alpha(1);
+    col(INK);
+    line(cr.x1 + 22 + jx, -80, cr.x1 + 22 + jx, block_t, 10); line(cr.x2 - 22 + jx, -80, cr.x2 - 22 + jx, block_t, 10);
+    rect(cr.x1 + jx, block_t, cr.x2 + jx, block_b);
+    col(YELLOW); rect(cr.x1 + jx, block_b - 18, cr.x2 + jx, block_b - 4);
+    col(INK);
+    for (let xx = cr.x1 + 6; xx < cr.x2 - 8; xx += 20) line(xx + jx, block_b - 4, xx + 12 + jx, block_b - 18, 5);
+    col("#fff");
+    const count = Math.max(1, Math.floor((cr.x2 - cr.x1) / 26)), sw = (cr.x2 - cr.x1) / count;
+    for (let j = 0; j < count; j++) { const x0 = cr.x1 + j * sw + jx; tri(x0 + 2, block_b, x0 + sw - 2, block_b, x0 + sw * 0.5, cr.cy); }
+  }
+
+  for (const sp of L.spikes) {
+    if (sp.x2 < vl || sp.x1 > vr) continue;
+    col(RED); alpha(0.16 + 0.05 * Math.sin(age * 0.08)); rect(sp.x1, sp.y - 46, sp.x2, sp.y); alpha(1);
+    const count = Math.max(1, Math.round((sp.x2 - sp.x1) / 22)), sw = (sp.x2 - sp.x1) / count;
+    for (let j = 0; j < count; j++) { const x0 = sp.x1 + j * sw; tri(x0, sp.y, x0 + sw, sp.y, x0 + sw * 0.5, sp.y - 22); }
+  }
+
+  for (const s of L.solids) {
+    if (s.x2 < vl || s.x1 > vr) continue;
+    if (s.kind === 1) {
+      if (s.post_to > 0) { col(INK); line(s.x1 + 14, s.y2, s.x1 + 14, s.post_to, 8); line(s.x2 - 14, s.y2, s.x2 - 14, s.post_to, 8); }
+      col("rgb(96,78,66)"); rect(s.x1, s.y1, s.x2, s.y2);
+      col("rgb(56,44,38)");
+      line(s.x1 + 6, s.y1 + 6, s.x2 - 6, s.y2 - 6, 5); line(s.x2 - 6, s.y1 + 6, s.x1 + 6, s.y2 - 6, 5);
+      line(s.x1 + 3, s.y1 + 3, s.x2 - 3, s.y1 + 3, 6); line(s.x1 + 3, s.y2 - 3, s.x2 - 3, s.y2 - 3, 6);
+      line(s.x1 + 3, s.y1, s.x1 + 3, s.y2, 6); line(s.x2 - 3, s.y1, s.x2 - 3, s.y2, 6);
+      col("#fff"); line(s.x1, s.y1, s.x2, s.y1, 2);
+      continue;
+    }
+    col(INK); rect(s.x1, s.y1, s.x2, s.y2);
+    if (s.y2 - s.y1 > 200) {
+      col("rgb(30,33,46)");
+      for (let xx = s.x1 + 20; xx + 120 <= s.x2 - 20; xx += 160) { line(xx, s.y1 + 40, xx + 120, s.y1 + 160, 6); line(xx + 120, s.y1 + 40, xx, s.y1 + 160, 6); }
+    }
+    if (s.kind === 2) {
+      col(YELLOW); rect(s.x1, s.y1, s.x2, s.y1 + 14); col(INK);
+      for (let xx = s.x1 + 4; xx < s.x2 - 10; xx += 22) line(xx, s.y1 + 14, xx + 12, s.y1, 6);
+    }
+    col("#fff"); line(s.x1, s.y1, s.x2, s.y1, 3);
+    alpha(0.5);
+    line(s.x1, s.y1, s.x1, Math.min(s.y2, 780), 1); line(s.x2, s.y1, s.x2, Math.min(s.y2, 780), 1);
+    if (s.y2 < 780) line(s.x1, s.y2, s.x2, s.y2, 1);
+    alpha(1);
+  }
+
+  for (const spw of L.spawners) {
+    col(INK); rect(spw.x - 8, spw.y - 40, spw.x + 46, spw.y + BARREL_R);
+    col(YELLOW); rect(spw.x - 8, spw.y - 40, spw.x + 46, spw.y - 30);
+  }
+
+  for (const ba of L.barrels) {
+    col("rgb(150,40,52)"); circ(ba.x, ba.y, BARREL_R);
+    col("rgb(95,22,32)"); circ(ba.x, ba.y, BARREL_R - 7, true);
+    for (const a of [ba.rot, ba.rot + 90]) line(ba.x - ldx(BARREL_R - 3, a), ba.y - ldy(BARREL_R - 3, a), ba.x + ldx(BARREL_R - 3, a), ba.y + ldy(BARREL_R - 3, a), 4);
+    col("#fff"); alpha(0.6); circ(ba.x, ba.y, BARREL_R, true); alpha(1);
+  }
+
+  for (const cp of L.checkpoints) {
+    col(cp.active ? "rgb(120,230,160)" : "rgb(200,204,220)");
+    line(cp.x, cp.y, cp.x, cp.y - 80, 4); tri(cp.x, cp.y - 80, cp.x, cp.y - 52, cp.x + 30, cp.y - 66);
+  }
+
+  const gx = L.goal.x, gy = L.goal.y, pulse = 0.5 + 0.5 * Math.sin(age * 0.07);
+  col(GOLD);
+  for (let j = 3; j >= 1; j--) { alpha(0.07 + 0.04 * pulse); rrect(gx - 40 - j * 9, gy - 96 - j * 9, gx + 40 + j * 9, gy, 14); }
+  alpha(1); col(INK); rrect(gx - 34, gy - 90, gx + 34, gy, 8);
+  col(GOLD); line(gx - 34, gy, gx - 34, gy - 84, 5); line(gx + 34, gy, gx + 34, gy - 84, 5); line(gx - 30, gy - 90, gx + 30, gy - 90, 5);
+  col("#fff"); line(gx - 20, gy - 90, gx - 20, gy - 190, 4);
+  for (let fy = 0; fy < 4; fy++) for (let fx = 0; fx < 5; fx++) {
+    col((fx + fy) % 2 === 0 ? "#fff" : INK);
+    const wave = Math.sin(age * 0.1 + fx * 0.8) * 3;
+    rect(gx - 18 + fx * 13, gy - 188 + fy * 12 + wave, gx - 5 + fx * 13, gy - 176 + fy * 12 + wave);
+  }
+}
+
+function drawPlayer() {
+  const p = P; if (!p || p.dead) return;
+  const speed = Math.hypot(p.hsp, p.vsp), n = p.trail.length;
+  if (n > 1 && (speed > 6 || !p.on_ground) && p.state !== "climb") {
+    col("#fff"); ctx.lineCap = "round";
+    for (let i = 1; i < n; i++) { const a = p.trail[i - 1], b = p.trail[i]; alpha(0.45 * (i / n)); line(a.tx, a.ty, b.tx, b.ty, 1 + 5 * (i / n)); }
+    alpha(1); ctx.lineCap = "butt";
+  }
+  if (p.on_ground && Math.abs(p.hsp) > 5.8) {
+    col("#fff"); alpha(0.5);
+    for (let i = 0; i < 3; i++) { const ly = p.y - 10 - i * 14 - ((p.age * 7 + i * 5) % 6), lx = p.x - p.facing * (26 + ((p.age * 9 + i * 17) % 22)); line(lx, ly, lx - p.facing * (18 + i * 6), ly, 2); }
+    alpha(1);
+  }
+  let pose = "idle", t = p.age, f = p.facing;
+  if (p.state === "climb" || p.state === "mantle") { pose = "climb"; t = p.anim_t * 3; }
+  else if (p.state === "slide") pose = "slide";
+  else if (p.wall_sliding) { pose = "wall"; f = p.wall_dir; }
+  else if (!p.on_ground) pose = p.vsp < 1 ? "jump" : "fall";
+  else if (Math.abs(p.hsp) > 0.5) { pose = "run"; t = p.anim_t; }
+  if (p.safe_t > 0 && Math.floor(p.safe_t / 4) % 2 === 0) alpha(0.5);
+  drawStickman(p.x, p.y, f, 1, "#fff", pose, t, 3);
+  drawStickman(p.x, p.y, f, 1, "rgb(12,12,18)", pose, t, 0);
+  alpha(1);
+}
+
+function drawGui() {
+  const cx = 640, touch = document.body.classList.contains("touch"), age = G.age;
+  const go = touch ? "TAP" : "ENTER";
+  if (G.state === "title") {
+    alpha(0.55); col(INK); rect(0, 0, W, H); alpha(1);
+    col("#fff"); text(cx, 80, "GIRDER RUSH", 96, "center");
+    col("rgb(200,205,228)"); text(cx, 200, "Run, jump, slide and climb to the flag. Beat the clock.", 26, "center", false);
+    drawStickman(cx, 365, 1, 2, "#fff", "run", age * 0.2, 3); drawStickman(cx, 365, 1, 2, INK, "run", age * 0.2, 0);
+    col("#fff");
+    if (touch) {
+      text(cx, 405, "Arrows  -  Run          JUMP  -  hold for height, tap for a short hop", 21, "center", false);
+      text(cx, 437, "SLIDE  -  duck under low hazards          CLIMB  -  hold on a ladder", 21, "center", false);
+      text(cx, 469, "Jump while against a wall to wall-jump.   Land on a barrel to bounce off it.", 21, "center", false);
+    } else {
+      text(cx, 405, "A / D  or  Arrows  -  Run            SPACE  -  Jump  (hold for height)", 21, "center", false);
+      text(cx, 437, "S / Down / SHIFT  -  Slide            E / W  -  Climb ladders", 21, "center", false);
+      text(cx, 469, "Jump while against a wall to wall-jump.   Land on a barrel to bounce off it.", 21, "center", false);
+      text(cx, 501, "R  -  Restart level        P / Esc  -  Pause        1 2 3  -  Pick a level", 21, "center", false);
+    }
+    if (Math.floor(age / 30) % 2 === 0) { col(GOLD); text(cx, 555, touch ? "TAP TO START" : "PRESS ENTER TO START", 40, "center"); }
+    col("rgb(200,205,228)");
+    let s = "";
+    for (let i = 1; i <= LEVEL_COUNT; i++) s += "Level " + i + "  " + (G.best[i] > 0 ? timeStr(G.best[i]) : "--:--.--") + "        ";
+    text(cx, 640, s.trim(), 21, "center", false);
+    return;
+  }
+  col(INK); text(26, 20, "Level " + G.level + " - " + L.name, 28);
+  col("#fff"); text(24, 18, "Level " + G.level + " - " + L.name, 28);
+  ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(38, 78, 12, 0, 6.2832); ctx.stroke();
+  line(38, 78, 38, 70, 2); line(38, 78, 44, 78, 2); line(34, 62, 42, 62, 3);
+  text(62, 62, timeStr(G.level_time), 30);
+  col("rgb(220,224,240)");
+  text(24, 104, "Falls " + G.deaths + (G.best[G.level] > 0 ? "      Best " + timeStr(G.best[G.level]) : ""), 20, "left", false);
+  if (!touch) { col("#fff"); rrect(1206, 16, 1258, 68, 8, true); rect(1222, 30, 1229, 54); rect(1236, 30, 1243, 54); }
+
+  if (G.state === "pause") {
+    alpha(0.6); col(INK); rect(0, 0, W, H); alpha(1);
+    col("#fff"); text(cx, 230, "PAUSED", 84, "center");
+    text(cx, 360, touch ? "Tap to resume" : "P / Esc / Enter  -  Resume", 28, "center", false);
+    if (!touch) text(cx, 402, "Q  -  Quit to title", 28, "center", false);
+  } else if (G.state === "clear") {
+    const a = clamp(G.clear_t / 20, 0, 1);
+    alpha(0.6 * a); col(INK); rect(0, 0, W, H); alpha(a);
+    col(GOLD); text(cx, 160, "LEVEL CLEAR", 84, "center");
+    col("#fff"); text(cx, 280, timeStr(G.level_time), 70, "center");
+    text(cx, 380, "Falls " + G.deaths + "        Best " + timeStr(G.best[G.level]), 28, "center", false);
+    if (G.new_best) { col(GOLD); text(cx, 425, "NEW BEST TIME!", 32, "center"); }
+    if (G.clear_t > 30) {
+      col("#fff"); text(cx, 515, go + "  -  " + (G.level < LEVEL_COUNT ? "Next level" : "Finish"), 32, "center");
+      if (!touch) text(cx, 565, "R  -  Retry for a better time", 24, "center", false);
+    }
+    alpha(1);
+  } else if (G.state === "win") {
+    alpha(0.7); col(INK); rect(0, 0, W, H); alpha(1);
+    col(GOLD); text(cx, 160, "SITE CLEARED!", 84, "center");
+    col("#fff"); text(cx, 300, "Total time  " + timeStr(G.total_time), 42, "center");
+    text(cx, 362, "Total falls  " + G.total_deaths, 32, "center", false);
+    text(cx, 520, go + "  -  Back to title", 30, "center", false);
+  }
+}
+
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.lineCap = "butt";
+  ctx.translate(-Math.round(G.cam_x + G.sx), -Math.round(G.sy));
+  drawWorld(); drawPlayer();
+  for (const pt of G.particles) { alpha(clamp(pt.life / 12, 0, 1) * 0.9); col(pt.col); circ(pt.px, pt.py, 2.5); }
+  alpha(1);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  drawGui();
+}
+
+// ---------- Main loop: fixed 60 Hz steps, whatever the display rate ----------
+function tick() { playerStepSafe(); gameStep(); for (const k in pressed) delete pressed[k]; }
+function playerStepSafe() { if (P) playerStep(); }
+let last = 0, acc = 0;
+function frame(now) {
+  if (!last) last = now;
+  acc += Math.min(now - last, 100); last = now;
+  let n = 0;
+  while (acc >= 1000 / 60 && n < 5) { tick(); acc -= 1000 / 60; n++; }
+  draw();
+  requestAnimationFrame(frame);
+}
+function fit() {
+  const s = Math.min(innerWidth / W, innerHeight / H);
+  cv.style.width = Math.floor(W * s) + "px"; cv.style.height = Math.floor(H * s) + "px";
+}
+addEventListener("resize", fit); fit();
+levelLoad(1);
+window.__game = { G, get P() { return P; }, set P(v) { P = v; }, get L() { return L; }, set L(v) { L = v; }, tick, held, pressed, startRun };
+requestAnimationFrame(frame);
+cv.focus();
+</script>
+</body>
+</html>
